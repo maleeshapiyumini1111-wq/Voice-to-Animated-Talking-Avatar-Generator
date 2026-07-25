@@ -1,0 +1,193 @@
+# ======================================================================
+# Voice-to-Animated Talking Avatar Backend Pipeline
+# Framework: FastAPI + SadTalker + PyNgrok
+# ======================================================================
+
+import os
+import sys
+import subprocess
+import shutil
+import tempfile
+import threading
+import uuid
+from enum import Enum
+from typing import Dict, Optional
+
+# 1. DEPENDENCIES & ENVIRONMENT SETUP WITH PATCHES
+if not os.path.exists("/content/SadTalker"):
+    print("⏳ Cloning SadTalker repository...")
+    !git clone https://github.com/OpenTalker/SadTalker.git /content/SadTalker
+
+%cd /content/SadTalker
+
+print("⏳ Dynamic dependency updating for Python 3.12+ compatibility...")
+!sed -i '/numpy==/d' requirements.txt
+!sed -i '/scipy==/d' requirements.txt
+
+print("⏳ Installing required dependencies & libraries...")
+!pip install scipy numpy fastapi uvicorn pyngrok python-multipart nest_asyncio kornia==0.6.8 facexlib yacs git+https://github.com/TencentARC/GFPGAN.git
+!pip install -r requirements.txt
+
+# Automatic Internal Bug Patches
+!sed -i 's/warnings.filterwarnings("ignore", category=np.VisibleDeprecationWarning)/# warnings.filterwarnings("ignore", category=np.VisibleDeprecationWarning)/g' /content/SadTalker/src/face3d/util/preprocess.py
+!sed -i 's/functional_tensor/functional/g' /usr/local/lib/python3.12/dist-packages/basicsr/data/degradations.py 2>/dev/null || true
+!sed -i 's/np\.float/float/g' /content/SadTalker/src/face3d/util/my_awing_arch.py
+!sed -i 's/t\[0\], t\[1\]/t[0].item(), t[1].item()/g' /content/SadTalker/src/face3d/util/preprocess.py
+!sed -i 's/s, t\[0\], t\[1\]/s.item(), t[0].item(), t[1].item()/g' /content/SadTalker/src/face3d/util/preprocess.py
+
+print("⏳ Verifying pre-trained weights...")
+!bash scripts/download_models.sh
+
+# 2. NGROK TUNNEL SETUP
+from pyngrok import ngrok
+
+NGROK_TOKEN = "YOUR_NGROK_AUTH_TOKEN_HERE" # Replace with your ngrok token
+ngrok.set_auth_token(NGROK_TOKEN)
+ngrok.kill() 
+
+try:
+    public_url = ngrok.connect(8000)
+    print("\n" + "="*70)
+    print(f"🚀 YOUR CLOUD GPU BACKEND URL: {public_url}")
+    print("="*70 + "\n")
+except Exception as e:
+    print(f"❌ Tunnel failed: {e}")
+    sys.exit(1)
+
+# 3. FASTAPI SERVER IMPLEMENTATION
+import nest_asyncio
+import uvicorn
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import Response
+
+app = FastAPI(title="Voice-to-Avatar Video Generator Backend")
+
+# CORS and Ngrok Bypass Middleware
+class BypassNgrokWarningMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        if request.method == "OPTIONS": response = Response()
+        else: response = await call_next(request)
+        response.headers["Access-Control-Allow-Origin"] = "*"
+        response.headers["Access-Control-Allow-Methods"] = "*"
+        response.headers["Access-Control-Allow-Headers"] = "*"
+        return response
+
+app.add_middleware(BypassNgrokWarningMiddleware)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+
+WORKDIR = tempfile.mkdtemp(prefix="avatar_jobs_")
+ALLOWED_AUDIO_EXT = {".wav", ".mp3", ".m4a", ".ogg", ".webm"}
+ALLOWED_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024 
+
+class JobStatus(str, Enum):
+    QUEUED = "queued"
+    PREPROCESSING = "preprocessing"
+    GENERATING_VIDEO = "generating_video"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+class Job(BaseModel):
+    id: str
+    status: JobStatus
+    video_path: Optional[str] = None
+    error: Optional[str] = None
+
+JOBS: Dict[str, Job] = {}
+_lock = threading.Lock()
+
+def _update_job(job_id: str, **fields):
+    with _lock:
+        job = JOBS[job_id]
+        updated = job.model_copy(update=fields)
+        JOBS[job_id] = updated
+
+def _convert_to_pcm_wav(job_id: str, input_audio_path: str) -> str:
+    output_audio_path = os.path.join(WORKDIR, f"{job_id}_input_16k.wav")
+    cmd = ["ffmpeg", "-y", "-i", input_audio_path, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", output_audio_path]
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if result.returncode != 0: raise RuntimeError(f"FFmpeg conversion failed: {result.stderr}")
+    return output_audio_path
+
+def _process_job(job_id: str, raw_audio_path: str, raw_image_path: str):
+    converted_audio_path = None
+    try:
+        _update_job(job_id, status=JobStatus.PREPROCESSING)
+        converted_audio_path = _convert_to_pcm_wav(job_id, raw_audio_path)
+        _update_job(job_id, status=JobStatus.GENERATING_VIDEO)
+
+        job_dir = os.path.join(WORKDIR, job_id)
+        os.makedirs(job_dir, exist_ok=True)
+        abs_image_path = os.path.abspath(raw_image_path)
+        abs_audio_path = os.path.abspath(converted_audio_path)
+
+        cmd = [
+            "python", "inference.py", "--driven_audio", abs_audio_path,
+            "--source_image", abs_image_path, "--result_dir", job_dir,
+            "--checkpoint_dir", "/content/SadTalker/checkpoints",
+            "--preprocess", "crop", "--still", "--batch_size", "1"
+        ]
+        proc = subprocess.run(cmd, cwd="/content/SadTalker", text=True, capture_output=True)
+        
+        import glob
+        mp4_files = glob.glob(os.path.join(job_dir, "**", "*.mp4"), recursive=True)
+        if not mp4_files: raise RuntimeError(f"SadTalker Inference failed: {proc.stderr}")
+
+        final_path = os.path.join(WORKDIR, f"{job_id}_output.mp4")
+        shutil.copyfile(mp4_files[0], final_path)
+        _update_job(job_id, status=JobStatus.COMPLETED, video_path=final_path)
+    except Exception as e:
+        _update_job(job_id, status=JobStatus.FAILED, error=str(e))
+    finally:
+        if os.path.exists(raw_audio_path): os.remove(raw_audio_path)
+        if raw_image_path and os.path.exists(raw_image_path): os.remove(raw_image_path)
+        if converted_audio_path and os.path.exists(converted_audio_path): os.remove(converted_audio_path)
+
+@app.post("/generate-custom-avatar-video/", response_model=Job)
+async def generate_custom_avatar_video(audio_file: UploadFile = File(...), image_file: UploadFile = File(...)):
+    audio_ext = os.path.splitext(audio_file.filename or "")[1].lower() or ".wav"
+    image_ext = os.path.splitext(image_file.filename or "")[1].lower() or ".png"
+    if audio_ext not in ALLOWED_AUDIO_EXT or image_ext not in ALLOWED_IMAGE_EXT:
+        raise HTTPException(status_code=400, detail="Unsupported format")
+
+    audio_contents = await audio_file.read()
+    image_contents = await image_file.read()
+    job_id = uuid.uuid4().hex[:16]
+    audio_path = os.path.join(WORKDIR, f"{job_id}_input{audio_ext}")
+    image_path = os.path.join(WORKDIR, f"{job_id}_input{image_ext}")
+
+    with open(audio_path, "wb") as f: f.write(audio_contents)
+    with open(image_path, "wb") as f: f.write(image_contents)
+
+    job = Job(id=job_id, status=JobStatus.QUEUED)
+    with _lock: JOBS[job_id] = job
+
+    thread = threading.Thread(target=_process_job, args=(job_id, audio_path, image_path), daemon=True)
+    thread.start()
+    return job
+
+@app.get("/job-status/{job_id}", response_model=Job)
+async def job_status(job_id: str):
+    job = JOBS.get(job_id)
+    if job is None: raise HTTPException(status_code=404, detail="Unknown job")
+    return job
+
+@app.get("/download-video/{job_id}")
+async def download_video(job_id: str):
+    job = JOBS.get(job_id)
+    if job is None or job.status != JobStatus.COMPLETED or not job.video_path:
+        raise HTTPException(status_code=409, detail="Not ready")
+    return FileResponse(job.video_path, media_type="video/mp4", filename=f"avatar_{job_id}.mp4")
+
+# 4. SERVER RUNNER
+def start_server():
+    nest_asyncio.apply()
+    uvicorn.run(app, host="0.0.0.0", port=8000)
+
+server_thread = threading.Thread(target=start_server, daemon=True)
+server_thread.start()
+print("✅ Server thread started successfully.")

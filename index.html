@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Voice → Avatar</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ink:        #14161c;
+    --ink-raised: #1c1f28;
+    --line:       #2b2f3a;
+    --text:       #ece9e2;
+    --text-dim:   #8b8f9c;
+    --signal:     #f2b84b; /* amber: primary action */
+    --wave:       #3ed9c5; /* teal: motion color */
+    --danger:     #e5645a;
+  }
+  *{ box-sizing:border-box; }
+  html,body{ height:100%; }
+  body{
+    margin:0;
+    background:var(--ink);
+    color:var(--text);
+    font-family:"Inter", sans-serif;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    padding:24px;
+  }
+  .card{
+    width:100%;
+    max-width:580px;
+    background:var(--ink-raised);
+    border:1px solid var(--line);
+    border-radius:20px;
+    padding:40px 36px;
+  }
+  .eyebrow{
+    font-size:12px;
+    letter-spacing:.14em;
+    text-transform:uppercase;
+    color:var(--wave);
+    margin:0 0 10px;
+    font-weight:600;
+  }
+  h1{
+    font-family:"Space Grotesk", sans-serif;
+    font-size:30px;
+    line-height:1.15;
+    margin:0 0 8px;
+    font-weight:700;
+  }
+  .sub{
+    color:var(--text-dim);
+    font-size:14.5px;
+    line-height:1.5;
+    margin:0 0 24px;
+  }
+
+  /* --- Live waveform meter --- */
+  .stage{
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    gap:18px;
+    padding:24px 12px;
+    background:var(--ink);
+    border:1px solid var(--line);
+    border-radius:16px;
+    margin-bottom:20px;
+  }
+  .wave-canvas{
+    width:100%;
+    height:54px;
+  }
+  .rec-btn{
+    width:70px; height:70px;
+    border-radius:50%;
+    border:2px solid var(--signal);
+    background:transparent;
+    color:var(--signal);
+    font-size:24px;
+    cursor:pointer;
+    display:flex; align-items:center; justify-content:center;
+    transition:background .15s ease, transform .15s ease;
+  }
+  .rec-btn:hover{ background:rgba(242,184,75,0.12); }
+  .rec-btn.recording{
+    background:var(--danger);
+    border-color:var(--danger);
+    color:var(--ink);
+    animation:pulse 1.2s ease-in-out infinite;
+  }
+  @keyframes pulse{
+    0%,100%{ box-shadow:0 0 0 0 rgba(229,100,90,.45); }
+    50%{ box-shadow:0 0 0 10px rgba(229,100,90,0); }
+  }
+  .rec-hint{ font-size:12.5px; color:var(--text-dim); }
+
+  .divider{
+    display:flex; align-items:center; gap:12px;
+    color:var(--text-dim);
+    font-size:12px;
+    text-transform:uppercase;
+    letter-spacing:.08em;
+    margin:18px 0;
+  }
+  .divider::before, .divider::after{
+    content:""; flex:1; height:1px; background:var(--line);
+  }
+
+  /* --- Upload Fields --- */
+  .upload-group{
+    display:flex;
+    flex-direction:column;
+    gap:14px;
+    margin-bottom:20px;
+  }
+  .upload-box{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    padding:12px 16px;
+    background:var(--ink);
+    border:1px dashed var(--line);
+    border-radius:12px;
+  }
+  .upload-box label{
+    font-size:13.5px;
+    font-weight:500;
+    color:var(--text);
+  }
+  .upload-row input[type=file]{ display:none; }
+  .btn-select{
+    padding:8px 14px;
+    border-radius:8px;
+    border:1px solid var(--line);
+    background:var(--ink-raised);
+    color:var(--wave);
+    font-size:13px;
+    font-weight:500;
+    cursor:pointer;
+    transition:border-color .15s ease;
+  }
+  .btn-select:hover{ border-color:var(--wave); }
+  .filename{
+    font-size:12.5px;
+    color:var(--wave);
+    margin-top:4px;
+  }
+  
+  /* Image Preview */
+  .preview-wrapper{
+    display:flex;
+    align-items:center;
+    gap:12px;
+    margin-top:8px;
+  }
+  #imgPreview{
+    width:50px;
+    height:50px;
+    border-radius:8px;
+    object-fit:cover;
+    border:1px solid var(--line);
+    display:none;
+  }
+
+  .btn-primary{
+    width:100%;
+    padding:14px 16px;
+    border-radius:12px;
+    border:none;
+    background:var(--signal);
+    color:#1a1305;
+    font-family:"Inter", sans-serif;
+    font-size:15px;
+    font-weight:600;
+    cursor:pointer;
+    transition:opacity .15s ease;
+  }
+  .btn-primary:hover{ opacity:.9; }
+  .btn-primary:disabled{
+    opacity:.45;
+    cursor:not-allowed;
+  }
+
+  /* --- Status / Progress --- */
+  .status-block{
+    margin-top:24px;
+    display:none;
+  }
+  .status-block.visible{ display:block; }
+  .status-line{
+    display:flex; align-items:center; gap:10px;
+    font-size:14px;
+    color:var(--text-dim);
+    margin-bottom:10px;
+  }
+  .status-line.active{ color:var(--text); }
+  .status-line .dot{
+    width:8px; height:8px; border-radius:50%;
+    background:var(--line);
+    flex-shrink:0;
+  }
+  .status-line.active .dot{
+    background:var(--wave);
+    box-shadow:0 0 0 4px rgba(62,217,197,0.18);
+  }
+  .status-line.done .dot{ background:var(--signal); }
+  .status-line.error .dot{ background:var(--danger); }
+
+  .result{
+    margin-top:22px;
+    display:none;
+  }
+  .result.visible{ display:block; }
+  video{
+    width:100%;
+    border-radius:12px;
+    border:1px solid var(--line);
+    background:#000;
+  }
+
+  .error-box{
+    margin-top:16px;
+    padding:14px 16px;
+    border-radius:10px;
+    background:rgba(229,100,90,0.1);
+    border:1px solid rgba(229,100,90,0.35);
+    color:var(--danger);
+    font-size:13.5px;
+    display:none;
+    white-space:pre-wrap;
+  }
+  .error-box.visible{ display:block; }
+</style>
+</head>
+<body>
+
+<div class="card">
+  <p class="eyebrow">Voice → Custom Avatar Video</p>
+  <h1>Turn voice & photo into an animated avatar</h1>
+  <p class="sub">Record or upload a voice file, select a portrait photo, and let Cloud GPU render your lip-synced video.</p>
+
+  <div class="stage">
+    <canvas class="wave-canvas" id="waveCanvas"></canvas>
+    <button class="rec-btn" id="recBtn" title="Record">●</button>
+    <p class="rec-hint" id="recHint">Tap to record voice</p>
+  </div>
+
+  <div class="divider">or upload files</div>
+
+  <div class="upload-group">
+    <div class="upload-box">
+      <div>
+        <label>1. Audio File</label>
+        <div class="filename" id="audioNameLabel">No audio selected</div>
+      </div>
+      <label class="btn-select" for="audioFileInput">Choose Audio</label>
+      <input type="file" id="audioFileInput" accept=".wav,.mp3,.m4a,.ogg,.webm" />
+    </div>
+
+    <div class="upload-box">
+      <div>
+        <label>2. Target Avatar Image</label>
+        <div class="preview-wrapper">
+          <img id="imgPreview" src="#" alt="Preview" />
+          <div class="filename" id="imageNameLabel">No image selected</div>
+        </div>
+      </div>
+      <label class="btn-select" for="imageFileInput">Choose Photo</label>
+      <input type="file" id="imageFileInput" accept=".png,.jpg,.jpeg,.webp" />
+    </div>
+  </div>
+
+  <button class="btn-primary" id="generateBtn" disabled>Generate Avatar Video</button>
+
+  <div class="status-block" id="statusBlock">
+    <div class="status-line" data-stage="preprocessing"><span class="dot"></span><span class="txt">Preprocessing Audio & Image…</span></div>
+    <div class="status-line" data-stage="generating_video"><span class="dot"></span><span class="txt">Generating lip-sync video on Cloud GPU…</span></div>
+    <div class="status-line" data-stage="completed"><span class="dot"></span><span class="txt">Done! Video Ready.</span></div>
+  </div>
+
+  <div class="error-box" id="errorBox"></div>
+
+  <div class="result" id="resultBlock">
+    <video id="resultVideo" controls autoplay playsinline></video>
+  </div>
+</div>
+
+<script>
+// ---------------------------------------------------------------
+// Config - YOUR NGROK URL HERE
+// ---------------------------------------------------------------
+const API_BASE = "https://salon-excursion-declared.ngrok-free.dev"; // 🔴 ඔයාගේ අලුත්ම Ngrok Link එක මෙතනට Paste කරන්න
+
+const NGROK_HEADERS = {
+  "ngrok-skip-browser-warning": "true"
+};
+
+// Elements
+const recBtn          = document.getElementById("recBtn");
+const recHint         = document.getElementById("recHint");
+const audioFileInput  = document.getElementById("audioFileInput");
+const imageFileInput  = document.getElementById("imageFileInput");
+const audioNameLabel  = document.getElementById("audioNameLabel");
+const imageNameLabel  = document.getElementById("imageNameLabel");
+const imgPreview      = document.getElementById("imgPreview");
+const generateBtn     = document.getElementById("generateBtn");
+const statusBlock     = document.getElementById("statusBlock");
+const errorBox        = document.getElementById("errorBox");
+const resultBlock     = document.getElementById("resultBlock");
+const resultVideo     = document.getElementById("resultVideo");
+const waveCanvas      = document.getElementById("waveCanvas");
+const waveCtx         = waveCanvas.getContext("2d");
+
+let selectedAudioBlob = null;
+let selectedAudioName = null;
+let selectedImageBlob = null;
+
+let mediaRecorder, recordedChunks = [], audioCtx, analyser, rafId, stream;
+
+function checkReadyToGenerate() {
+  if (selectedAudioBlob && selectedImageBlob) {
+    generateBtn.disabled = false;
+  } else {
+    generateBtn.disabled = true;
+  }
+}
+
+// Waveform logic
+function resizeCanvas(){
+  waveCanvas.width  = waveCanvas.clientWidth  * devicePixelRatio;
+  waveCanvas.height = waveCanvas.clientHeight * devicePixelRatio;
+}
+window.addEventListener("resize", resizeCanvas);
+resizeCanvas();
+
+function drawIdleWave(){
+  waveCtx.clearRect(0,0,waveCanvas.width, waveCanvas.height);
+  const midY = waveCanvas.height/2;
+  waveCtx.strokeStyle = "#2b2f3a";
+  waveCtx.lineWidth = 2;
+  waveCtx.beginPath();
+  waveCtx.moveTo(0, midY);
+  waveCtx.lineTo(waveCanvas.width, midY);
+  waveCtx.stroke();
+}
+drawIdleWave();
+
+function drawLiveWave(){
+  if(!analyser) return;
+  const bufferLength = analyser.frequencyBinCount;
+  const dataArray = new Uint8Array(bufferLength);
+  analyser.getByteTimeDomainData(dataArray);
+
+  waveCtx.clearRect(0,0,waveCanvas.width, waveCanvas.height);
+  waveCtx.lineWidth = 2.5 * devicePixelRatio;
+  waveCtx.strokeStyle = "#3ed9c5";
+  waveCtx.beginPath();
+
+  const sliceWidth = waveCanvas.width / bufferLength;
+  let x = 0;
+  for(let i=0;i<bufferLength;i++){
+    const v = dataArray[i] / 128.0;
+    const y = (v * waveCanvas.height) / 2;
+    i === 0 ? waveCtx.moveTo(x,y) : waveCtx.lineTo(x,y);
+    x += sliceWidth;
+  }
+  waveCtx.stroke();
+  rafId = requestAnimationFrame(drawLiveWave);
+}
+
+// Microphone Recording
+recBtn.addEventListener("click", async () => {
+  if(mediaRecorder && mediaRecorder.state === "recording"){
+    mediaRecorder.stop();
+    return;
+  }
+
+  try{
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  }catch(err){
+    alert("Microphone access denied: " + err.message);
+    return;
+  }
+
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const source = audioCtx.createMediaStreamSource(stream);
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 2048;
+  source.connect(analyser);
+  drawLiveWave();
+
+  recordedChunks = [];
+  mediaRecorder = new MediaRecorder(stream);
+  mediaRecorder.ondataavailable = e => { if(e.data.size>0) recordedChunks.push(e.data); };
+  mediaRecorder.onstop = () => {
+    cancelAnimationFrame(rafId);
+    drawIdleWave();
+    stream.getTracks().forEach(t => t.stop());
+
+    const blob = new Blob(recordedChunks, { type: "audio/wav" });
+    selectedAudioBlob = blob;
+    selectedAudioName = "recorded_voice.wav";
+    audioNameLabel.textContent = "🎙️ Recorded Voice (" + Math.round(blob.size/1024) + " KB)";
+    checkReadyToGenerate();
+
+    recBtn.classList.remove("recording");
+    recHint.textContent = "Tap to record again";
+  };
+
+  mediaRecorder.start();
+  recBtn.classList.add("recording");
+  recHint.textContent = "Recording… tap to stop";
+});
+
+// Audio File Selection
+audioFileInput.addEventListener("change", () => {
+  const file = audioFileInput.files[0];
+  if(!file) return;
+  selectedAudioBlob = file;
+  selectedAudioName = file.name;
+  audioNameLabel.textContent = "📁 " + file.name;
+  checkReadyToGenerate();
+});
+
+// Image File Selection & Preview
+imageFileInput.addEventListener("change", () => {
+  const file = imageFileInput.files[0];
+  if(!file) return;
+  selectedImageBlob = file;
+  imageNameLabel.textContent = "🖼️ " + file.name;
+
+  const reader = new FileReader();
+  reader.onload = function(e) {
+    imgPreview.src = e.target.result;
+    imgPreview.style.display = "block";
+  }
+  reader.readAsDataURL(file);
+
+  checkReadyToGenerate();
+});
+
+const STAGE_ORDER = ["preprocessing","generating_video","completed"];
+
+function setStage(stage){
+  statusBlock.classList.add("visible");
+  const idx = STAGE_ORDER.indexOf(stage);
+  document.querySelectorAll(".status-line").forEach(line => {
+    const lineIdx = STAGE_ORDER.indexOf(line.dataset.stage);
+    line.classList.remove("active","done");
+    if(lineIdx < idx) line.classList.add("done");
+    if(lineIdx === idx) line.classList.add("active");
+  });
+}
+
+function showError(msg){
+  errorBox.textContent = msg;
+  errorBox.classList.add("visible");
+}
+function clearError(){
+  errorBox.textContent = "";
+  errorBox.classList.remove("visible");
+}
+
+// Main Generate Request
+generateBtn.addEventListener("click", async () => {
+  if(!selectedAudioBlob || !selectedImageBlob) return;
+  clearError();
+  resultBlock.classList.remove("visible");
+  generateBtn.disabled = true;
+  generateBtn.textContent = "Uploading Files…";
+
+  try{
+    const form = new FormData();
+    form.append("audio_file", selectedAudioBlob, selectedAudioName || "input.wav");
+    form.append("image_file", selectedImageBlob, selectedImageBlob.name || "input.png");
+
+    const startResp = await fetch(`${API_BASE}/generate-custom-avatar-video/`, {
+      method: "POST",
+      headers: NGROK_HEADERS,
+      body: form,
+    });
+
+    if(!startResp.ok){
+      const errJson = await startResp.json().catch(()=>({detail:"Failed to start video rendering job."}));
+      throw new Error(errJson.detail || "Failed to start job");
+    }
+
+    const job = await startResp.json();
+    generateBtn.textContent = "Rendering Video…";
+    setStage("preprocessing");
+
+    await pollJob(job.id);
+
+  }catch(err){
+    showError(err.message);
+    generateBtn.disabled = false;
+    generateBtn.textContent = "Generate Avatar Video";
+  }
+});
+
+async function pollJob(currentJobId){
+  const POLL_INTERVAL_MS = 2500;
+
+  while(true){
+    await new Promise(r => setTimeout(r, POLL_INTERVAL_MS));
+    
+    const resp = await fetch(`${API_BASE}/job-status/${currentJobId}`, {
+      headers: NGROK_HEADERS
+    });
+    
+    if(!resp.ok) throw new Error("Lost status connection with backend server.");
+    const job = await resp.json();
+
+    if(job.status === "failed"){
+      throw new Error(job.error || "Generation failed on GPU.");
+    }
+
+    setStage(job.status);
+
+    if(job.status === "completed"){
+      await handleCompleted(currentJobId, job);
+      return;
+    }
+  }
+}
+
+async function handleCompleted(currentJobId, job){
+  generateBtn.textContent = "Generate Avatar Video";
+  generateBtn.disabled = false;
+
+  const videoUrl = `${API_BASE}/download-video/${currentJobId}`;
+
+  // Preview & Auto Download
+  resultVideo.src = videoUrl;
+  resultBlock.classList.add("visible");
+
+  try{
+    const fileResp = await fetch(videoUrl, { headers: NGROK_HEADERS });
+    const blob = await fileResp.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    
+    resultVideo.src = blobUrl;
+    
+    const a = document.createElement("a");
+    a.href = blobUrl;
+    a.download = `avatar_video_${currentJobId}.mp4`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }catch(e){
+    console.warn("Auto-download fallback triggered.", e);
+  }
+}
+</script>
+</body>
+</html>
